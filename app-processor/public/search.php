@@ -1,4 +1,5 @@
 <?php
+session_start();
 require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../shared/Database.php';
 
@@ -9,6 +10,12 @@ use Google\Protobuf\Struct;
 use Google\Protobuf\Value;
 
 header('Content-Type: application/json');
+
+if (empty($_SESSION['user_id'])) {
+    http_response_code(401);
+    echo json_encode(['error' => 'Please sign in to search your assets.']);
+    exit;
+}
 
 $tempObject = null;
 
@@ -23,6 +30,22 @@ try {
         exit;
     }
 
+    // Lock Cross-Modal Image Search to Pro tier
+    if ($hasImage) {
+        $tierStmt = $pdo->prepare('SELECT plan_tier FROM users WHERE id = :uid');
+        $tierStmt->execute(['uid' => $_SESSION['user_id']]);
+        $planTier = $tierStmt->fetchColumn() ?: 'FREE';
+
+        if ($planTier !== 'PRO') {
+            http_response_code(402);
+            echo json_encode([
+                'error' => 'Cross-Modal Image Search is a Pro feature. Upgrade to Pro ($19/mo) to unlock.',
+                'upgrade_required' => true,
+            ]);
+            exit;
+        }
+    }
+
     // LOCAL mode fallback
     if ($envMode === 'LOCAL') {
         $like = '%' . ($textQuery !== '' ? $textQuery : '') . '%';
@@ -30,12 +53,13 @@ try {
             SELECT id, filename, mime_type, status, summary, extracted_metadata,
                    1.0 AS similarity
             FROM assets
-            WHERE status = 'COMPLETED'
+            WHERE user_id = :uid
+              AND status = 'COMPLETED'
               AND (filename ILIKE :q OR summary ILIKE :q OR extracted_metadata::text ILIKE :q)
             ORDER BY created_at DESC
             LIMIT 10
         ");
-        $stmt->execute(['q' => $like]);
+        $stmt->execute(['uid' => $_SESSION['user_id'], 'q' => $like]);
         $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
         foreach ($results as &$row) {
@@ -102,13 +126,17 @@ try {
         SELECT id, filename, mime_type, status, summary, extracted_metadata,
                1 - (multimodal_embedding <=> :vector::vector) AS similarity
         FROM assets
-        WHERE status = 'COMPLETED'
+        WHERE user_id = :uid
+          AND status = 'COMPLETED'
           AND multimodal_embedding IS NOT NULL
         ORDER BY multimodal_embedding <=> :vector::vector
         LIMIT 10
     ";
     $stmt = $pdo->prepare($sql);
-    $stmt->execute(['vector' => $queryVector]);
+    $stmt->execute([
+        'uid' => $_SESSION['user_id'],
+        'vector' => $queryVector,
+    ]);
     $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     foreach ($results as &$row) {
