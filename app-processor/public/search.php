@@ -1,0 +1,113 @@
+<?php
+require_once __DIR__ . '/../vendor/autoload.php';
+require_once __DIR__ . '/../shared/Database.php';
+
+use Google\Cloud\AIPlatform\V1\Client\PredictionServiceClient;
+use Google\Cloud\AIPlatform\V1\PredictRequest;
+use Google\Protobuf\Struct;
+use Google\Protobuf\Value;
+
+header('Content-Type: application/json');
+
+try {
+    $pdo = Database::connect();
+    $envMode = getenv('ENV_MODE') ?: 'LOCAL';
+    $textQuery = trim($_POST['q'] ?? '');
+    $hasImage = !empty($_FILES['query_image']['tmp_name']);
+
+    if (!$hasImage && $textQuery === '') {
+        echo json_encode([]);
+        exit;
+    }
+
+    // LOCAL mode fallback so search works in Phase 1 without GCP credentials
+    if ($envMode === 'LOCAL') {
+        $like = '%' . ($textQuery !== '' ? $textQuery : '') . '%';
+        $stmt = $pdo->prepare("
+            SELECT id, filename, mime_type, status, summary, extracted_metadata,
+                   1.0 AS similarity
+            FROM assets
+            WHERE status = 'COMPLETED'
+              AND (filename ILIKE :q OR summary ILIKE :q OR extracted_metadata::text ILIKE :q)
+            ORDER BY created_at DESC
+            LIMIT 10
+        ");
+        $stmt->execute(['q' => $like]);
+        $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        foreach ($results as &$row) {
+            $row['extracted_metadata'] = $row['extracted_metadata']
+                ? json_decode($row['extracted_metadata'], true)
+                : null;
+        }
+        echo json_encode($results);
+        exit;
+    }
+
+    // CLOUD mode: Cross-modal vector search via Vertex AI multimodalembedding@001
+    $projectId = getenv('GCP_PROJECT_ID');
+    $location = getenv('GCP_LOCATION') ?: 'us-central1';
+
+    $client = new PredictionServiceClient([
+        'apiEndpoint' => "{$location}-aiplatform.googleapis.com",
+    ]);
+
+    $endpoint = "projects/{$projectId}/locations/{$location}/publishers/google/models/multimodalembedding@001";
+    $fields = [];
+
+    if ($hasImage) {
+        $imageBytes = file_get_contents($_FILES['query_image']['tmp_name']);
+        $imageStruct = new Struct();
+        $imageStruct->setFields([
+            'bytesBase64Encoded' => (new Value())->setStringValue(base64_encode($imageBytes)),
+        ]);
+        $fields['image'] = (new Value())->setStructValue($imageStruct);
+        $targetKey = 'imageEmbedding';
+    } else {
+        $fields['text'] = (new Value())->setStringValue($textQuery);
+        $targetKey = 'textEmbedding';
+    }
+
+    $struct = new Struct();
+    $struct->setFields($fields);
+    $instance = (new Value())->setStructValue($struct);
+
+    $request = (new PredictRequest())
+        ->setEndpoint($endpoint)
+        ->setInstances([$instance]);
+
+    $response = $client->predict($request);
+    $predictions = $response->getPredictions()[0]->getStructValue()->getFields();
+    $values = $predictions[$targetKey]->getListValue()->getValues();
+
+    $floats = [];
+    foreach ($values as $val) {
+        $floats[] = $val->getNumberValue();
+    }
+    $queryVector = '[' . implode(',', $floats) . ']';
+
+    $sql = "
+        SELECT id, filename, mime_type, status, summary, extracted_metadata,
+               1 - (multimodal_embedding <=> :vector::vector) AS similarity
+        FROM assets
+        WHERE status = 'COMPLETED'
+          AND multimodal_embedding IS NOT NULL
+        ORDER BY multimodal_embedding <=> :vector::vector
+        LIMIT 10
+    ";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute(['vector' => $queryVector]);
+    $results = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    foreach ($results as &$row) {
+        $row['extracted_metadata'] = $row['extracted_metadata']
+            ? json_decode($row['extracted_metadata'], true)
+            : null;
+    }
+
+    echo json_encode($results);
+} catch (Throwable $e) {
+    error_log('Search failed: ' . $e->getMessage());
+    http_response_code(500);
+    echo json_encode(['error' => 'Search failed: ' . $e->getMessage()]);
+}
