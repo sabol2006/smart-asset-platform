@@ -1,0 +1,74 @@
+substitutions:
+  _REGION: us-central1
+  _REPO: smart-asset-repo
+  _SA_EMAIL: asset-pipeline-sa@${PROJECT_ID}.iam.gserviceaccount.com
+  _BUCKET_NAME: ${PROJECT_ID}-smart-assets
+  _CLOUD_SQL_INSTANCE: ${PROJECT_ID}:us-central1:smart-asset-db
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  # 1. Build & Push app-processor
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-f'
+      - 'app-processor/Dockerfile'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/app-processor:${SHORT_SHA}'
+      - '.'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/app-processor:${SHORT_SHA}'
+
+  # 2. Build & Push ai-worker
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'build'
+      - '-f'
+      - 'ai-worker/Dockerfile'
+      - '-t'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/ai-worker:${SHORT_SHA}'
+      - '.'
+
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - 'push'
+      - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/ai-worker:${SHORT_SHA}'
+
+  # 3. Deploy app-processor to Cloud Run (Public Web UI)
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'deploy'
+      - 'app-processor'
+      - '--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/app-processor:${SHORT_SHA}'
+      - '--region=${_REGION}'
+      - '--service-account=${_SA_EMAIL}'
+      - '--add-cloudsql-instances=${_CLOUD_SQL_INSTANCE}'
+      - '--set-env-vars=ENV_MODE=CLOUD,GCP_PROJECT_ID=${PROJECT_ID},GCP_LOCATION=${_REGION},GCS_BUCKET_NAME=${_BUCKET_NAME},DB_HOST=/cloudsql/${_CLOUD_SQL_INSTANCE},DB_NAME=smart_assets,DB_USER=admin'
+      - '--set-secrets=DB_PASS=db-pass:latest'
+      - '--allow-unauthenticated'
+
+  # 4. Deploy ai-worker to Cloud Run (Private Pub/Sub Push Receiver)
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'deploy'
+      - 'ai-worker'
+      - '--image=${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/ai-worker:${SHORT_SHA}'
+      - '--region=${_REGION}'
+      - '--service-account=${_SA_EMAIL}'
+      - '--add-cloudsql-instances=${_CLOUD_SQL_INSTANCE}'
+      - '--set-env-vars=ENV_MODE=CLOUD,GCP_PROJECT_ID=${PROJECT_ID},GCP_LOCATION=${_REGION},GCS_BUCKET_NAME=${_BUCKET_NAME},DB_HOST=/cloudsql/${_CLOUD_SQL_INSTANCE},DB_NAME=smart_assets,DB_USER=admin'
+      - '--set-secrets=DB_PASS=db-pass:latest'
+      - '--no-allow-unauthenticated'
+
+images:
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/app-processor:${SHORT_SHA}'
+  - '${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/ai-worker:${SHORT_SHA}'
