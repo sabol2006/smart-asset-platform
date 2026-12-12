@@ -44,41 +44,48 @@ class AssetProcessor {
                 $textVector = '[' . implode(',', array_fill(0, 768, 0.01)) . ']';
                 $multimodalVector = '[' . implode(',', array_fill(0, 1408, 0.01)) . ']';
             } else {
-                $location = getenv('GCP_LOCATION') ?: 'us-central1';
-                $client = new PredictionServiceClient([
-                    'apiEndpoint' => "{$location}-aiplatform.googleapis.com",
-                ]);
+             $location = getenv('GCP_LOCATION') ?: 'us-central1';
 
-                // Exponential backoff retry for HTTP 429 rate limits
-                $aiData = null;
-                $maxRetries = 3;
-                $attempt = 0;
+             // Global client for Gemini 3.x models
+             $geminiClient = new PredictionServiceClient([
+                 'apiEndpoint' => 'aiplatform.googleapis.com',
+             ]);
 
-                while ($attempt < $maxRetries) {
-                    try {
-                        $aiData = $this->analyzeWithGemini($client, $asset['storage_uri'], $asset['mime_type']);
-                        break;
-                    } catch (ApiException $e) {
-                        if ($e->getStatus() === 'RESOURCE_EXHAUSTED' && ++$attempt < $maxRetries) {
-                            sleep((int) pow(2, $attempt));
-                            continue;
-                        }
-                        throw $e;
-                    }
-                }
+             // Regional client for text and multimodal embeddings
+             $embedClient = new PredictionServiceClient([
+                 'apiEndpoint' => "{$location}-aiplatform.googleapis.com",
+             ]);
 
-                $summary = $aiData['summary'] ?? 'No summary generated.';
-                $metadata = json_encode($aiData);
-                $searchableText = $summary . ' ' . $metadata;
+             // Exponential backoff retry for HTTP 429 rate limits
+             $aiData = null;
+             $maxRetries = 3;
+             $attempt = 0;
 
-                $textVector = $this->getTextEmbedding($client, $searchableText);
-                $multimodalVector = $this->getMultimodalEmbedding(
-                    $client,
-                    $asset['storage_uri'],
-                    $asset['mime_type'],
-                    $summary
-                );
-            }
+             while ($attempt < $maxRetries) {
+                 try {
+                     $aiData = $this->analyzeWithGemini($geminiClient, $asset['storage_uri'], $asset['mime_type']);
+                     break;
+                 } catch (ApiException $e) {
+                     if ($e->getStatus() === 'RESOURCE_EXHAUSTED' && ++$attempt < $maxRetries) {
+                         sleep((int) pow(2, $attempt));
+                         continue;
+                     }
+                     throw $e;
+                 }
+             }
+
+             $summary = $aiData['summary'] ?? 'No summary generated.';
+             $metadata = json_encode($aiData);
+             $searchableText = $summary . ' ' . $metadata;
+
+             $textVector = $this->getTextEmbedding($embedClient, $searchableText);
+             $multimodalVector = $this->getMultimodalEmbedding(
+                 $embedClient,
+                 $asset['storage_uri'],
+                 $asset['mime_type'],
+                 $summary
+             );
+         }
 
             $update = $this->pdo->prepare("
                 UPDATE assets
@@ -108,8 +115,7 @@ class AssetProcessor {
 
     private function analyzeWithGemini(PredictionServiceClient $client, string $gcsUri, string $mimeType): array {
         $projectId = getenv('GCP_PROJECT_ID');
-        $location = getenv('GCP_LOCATION') ?: 'us-central1';
-        $model = "projects/{$projectId}/locations/{$location}/publishers/google/models/gemini-2.5-flash";
+     	$model = "projects/{$projectId}/locations/global/publishers/google/models/gemini-3.5-flash";
 
         $prompt = match (true) {
             str_starts_with($mimeType, 'image/') => 'Analyze this image. Return a JSON object with keys: "summary" (string), "tags" (array of 5 keywords), and "dominant_colors" (array of strings).',
