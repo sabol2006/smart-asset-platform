@@ -33,6 +33,20 @@ The platform is split into two decoupled PHP 8.3 (Apache) microservices deployed
 
 ## Local Development (Docker Compose)
 
+---
+
+## Commercialization & Unit Economics
+
+### Target Market
+Creative agencies, marketing teams, and legal/research firms that manage large, unorganized libraries of images, PDFs, and audio files and need instant semantic retrieval without manual tagging.
+
+### Freemium Pricing Model
+* **Free Tier ($0/month):** Up to 3 media assets, Vertex AI summaries/tagging, and semantic text search.
+* **Pro Tier ($19/month):** Unlimited media uploads, cross-modal image-to-asset vector search, and multi-tenant workspace isolation. Enforced via backend HTTP `402 Payment Required` quota checks and a built-in checkout flow that logs receipts to the PostgreSQL `transactions` table.
+
+### Serverless Unit Economics
+Because Cloud Run scales to zero when idle, fixed compute overhead is minimal. Marginal costs per active Pro user are driven by Cloud Storage (~$0.02/GB/month) and pay-per-request Vertex AI (`gemini-3.5-flash` and embedding calls at fractions of a cent per asset), leaving a high gross margin at $19/month.
+
 The repository supports a local `ENV_MODE=LOCAL` mode using Docker Compose with a local `pgvector` container and simulated AI responses.
 
 ```bash
