@@ -8,7 +8,7 @@ RUN composer install --no-dev --optimize-autoloader --ignore-platform-reqs
 FROM php:8.3-apache
 
 RUN apt-get update && apt-get install -y libpq-dev \
-    && docker-php-ext-install pdo pdo_pgsql \
+    && docker-php-ext-install pdo pdo_pgsql bcmath \
     && rm -rf /var/lib/apt/lists/*
 
 # Listen on port 8080 (Cloud Run Pub/Sub push + non-root)
