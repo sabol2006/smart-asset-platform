@@ -4,10 +4,13 @@ require_once __DIR__ . '/../shared/Database.php';
 
 use Google\Cloud\AIPlatform\V1\Client\PredictionServiceClient;
 use Google\Cloud\AIPlatform\V1\PredictRequest;
+use Google\Cloud\Storage\StorageClient;
 use Google\Protobuf\Struct;
 use Google\Protobuf\Value;
 
 header('Content-Type: application/json');
+
+$tempObject = null;
 
 try {
     $pdo = Database::connect();
@@ -20,7 +23,7 @@ try {
         exit;
     }
 
-    // LOCAL mode fallback so search works in Phase 1 without GCP credentials
+    // LOCAL mode fallback
     if ($envMode === 'LOCAL') {
         $like = '%' . ($textQuery !== '' ? $textQuery : '') . '%';
         $stmt = $pdo->prepare("
@@ -56,10 +59,19 @@ try {
     $fields = [];
 
     if ($hasImage) {
-        $imageBytes = file_get_contents($_FILES['query_image']['tmp_name']);
+        $bucketName = getenv('GCS_BUCKET_NAME');
+        $storage = new StorageClient();
+        $bucket = $storage->bucket($bucketName);
+
+        $tempName = 'temp_queries/' . uniqid('q_', true) . '.jpg';
+        $tempObject = $bucket->upload(fopen($_FILES['query_image']['tmp_name'], 'r'), [
+            'name' => $tempName,
+        ]);
+
+        $gcsUri = "gs://{$bucketName}/{$tempName}";
         $imageStruct = new Struct();
         $imageStruct->setFields([
-            'bytesBase64Encoded' => (new Value())->setStringValue(base64_encode($imageBytes)),
+            'gcsUri' => (new Value())->setStringValue($gcsUri),
         ]);
         $fields['image'] = (new Value())->setStructValue($imageStruct);
         $targetKey = 'imageEmbedding';
@@ -110,4 +122,12 @@ try {
     error_log('Search failed: ' . $e->getMessage());
     http_response_code(500);
     echo json_encode(['error' => 'Search failed: ' . $e->getMessage()]);
+} finally {
+    if ($tempObject !== null) {
+        try {
+            $tempObject->delete();
+        } catch (Throwable $ignore) {
+            // Ignore cleanup errors
+        }
+    }
 }
